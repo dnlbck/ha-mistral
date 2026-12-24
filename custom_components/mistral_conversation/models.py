@@ -55,20 +55,38 @@ def async_forget_model_cards(hass: HomeAssistant, entry: MistralConfigEntry) -> 
     hass.data.get(DOMAIN, {}).get(MODEL_CARDS_STORE, {}).pop(entry.entry_id, None)
 
 
-async def async_model_supports_vision(
-    hass: HomeAssistant, entry: MistralConfigEntry, model_id: str
+async def _async_model_supports_capability(
+    hass: HomeAssistant,
+    entry: MistralConfigEntry,
+    model_id: str,
+    capability: str,
 ) -> bool | None:
-    """Return whether the model accepts image input, None when unknown."""
+    """Return whether the model has a capability, None when unknown."""
     try:
         cards = await async_get_model_cards(hass, entry)
     except Exception:
         _LOGGER.warning(
-            "Could not fetch models from Mistral to check vision support for %s",
+            "Could not fetch models from Mistral to check %s support for %s",
+            capability,
             model_id,
             exc_info=True,
         )
         return None
     for card in cards:
         if model_id in {card.id, *(getattr(card, "aliases", None) or [])}:
-            return bool(getattr(getattr(card, "capabilities", None), "vision", False))
+            return bool(getattr(getattr(card, "capabilities", None), capability, False))
     return None
+
+
+async def async_model_supports_vision(
+    hass: HomeAssistant, entry: MistralConfigEntry, model_id: str
+) -> bool | None:
+    """Return whether the model accepts image input, None when unknown."""
+    return await _async_model_supports_capability(hass, entry, model_id, "vision")
+
+
+async def async_model_supports_reasoning(
+    hass: HomeAssistant, entry: MistralConfigEntry, model_id: str
+) -> bool | None:
+    """Return whether the model reasons, None when unknown."""
+    return await _async_model_supports_capability(hass, entry, model_id, "reasoning")

@@ -25,6 +25,7 @@ def model_card(
     *,
     chat: bool = False,
     vision: bool = False,
+    reasoning: bool = False,
     stt: bool = False,
     tts: bool = False,
     aliases: list[str] | None = None,
@@ -37,6 +38,7 @@ def model_card(
         capabilities=models.ModelCapabilities(
             completion_chat=chat,
             vision=vision,
+            reasoning=reasoning,
             audio_transcription=stt,
             audio_speech=tts,
         ),
@@ -163,6 +165,7 @@ def mock_client() -> Generator[MagicMock]:
                     "mistral-large-4",
                     chat=True,
                     vision=True,
+                    reasoning=True,
                     aliases=["mistral-large-latest"],
                 ),
                 model_card("zai-glm-5-3", chat=True),

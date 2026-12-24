@@ -58,7 +58,7 @@ from .const import (
     RECOMMENDED_WEB_SEARCH,
 )
 from .errors import MISTRAL_CONNECTION_ERRORS, MistralAPIError
-from .models import async_model_supports_vision
+from .models import async_model_supports_reasoning, async_model_supports_vision
 
 try:
     # Home Assistant 2026.9+ builds its schemas with probatio. Its serializers
@@ -513,19 +513,24 @@ class MistralBaseLLMEntity(Entity):
             entry_type=dr.DeviceEntryType.SERVICE,
         )
 
-    def _sampling_options(self) -> dict[str, Any]:
-        """Return the sampling parameters configured for this agent."""
+    def _sampling_options(self, *, reasoning: bool | None = None) -> dict[str, Any]:
+        """Return sampling parameters compatible with the model's capabilities."""
         options = self.subentry.data
-        sampling: dict[str, Any] = {
-            "max_tokens": options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
-            "top_p": options.get(CONF_TOP_P, RECOMMENDED_TOP_P),
-            "temperature": options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
-        }
         reasoning_effort = options.get(
             CONF_REASONING_EFFORT, RECOMMENDED_REASONING_EFFORT
         )
+        sampling: dict[str, Any] = {
+            "max_tokens": options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
+            "top_p": options.get(CONF_TOP_P, RECOMMENDED_TOP_P),
+        }
+        # Reasoning models control temperature through reasoning_effort. Mistral
+        # rejects other values, so omit it for them and for explicit efforts.
         if reasoning_effort != "none":
             sampling["reasoning_effort"] = reasoning_effort
+        elif reasoning is not True:
+            sampling["temperature"] = options.get(
+                CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE
+            )
         return sampling
 
     async def _async_handle_chat_log(
@@ -580,7 +585,8 @@ class MistralBaseLLMEntity(Entity):
                     *files,
                 ]
 
-        sampling = self._sampling_options()
+        reasoning = await async_model_supports_reasoning(self.hass, self.entry, model)
+        sampling = self._sampling_options(reasoning=reasoning)
 
         tools: list[dict[str, Any]] = []
         if chat_log.llm_api:

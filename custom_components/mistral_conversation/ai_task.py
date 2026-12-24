@@ -36,7 +36,7 @@ from .entity import (
     async_prepare_files_for_prompt,
 )
 from .errors import MISTRAL_CONNECTION_ERRORS, MistralAPIError
-from .models import async_model_supports_vision
+from .models import async_model_supports_reasoning, async_model_supports_vision
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigSubentry
@@ -404,6 +404,7 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
             )
             content = [{"type": "text", "text": text}, *files]
 
+        reasoning = await async_model_supports_reasoning(self.hass, self.entry, model)
         model_args: dict[str, Any] = {
             "model": model,
             "messages": [
@@ -413,7 +414,7 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
             "safe_prompt": self.subentry.data.get(
                 CONF_SAFE_PROMPT, RECOMMENDED_SAFE_PROMPT
             ),
-            **self._sampling_options(),
+            **self._sampling_options(reasoning=reasoning),
             "response_format": _format_evaluation_output(task),
         }
 

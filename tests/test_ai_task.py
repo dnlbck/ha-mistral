@@ -31,6 +31,7 @@ from custom_components.mistral_conversation.ai_task import (
     _probabilities,
 )
 from custom_components.mistral_conversation.const import DOMAIN
+from custom_components.mistral_conversation.entity import MistralBaseLLMEntity
 
 from .conftest import api_error, completion_response, text_stream
 
@@ -335,6 +336,31 @@ def test_reported_weights_become_probabilities() -> None:
 
 
 @pytest.mark.parametrize(
+    ("data", "reasoning", "expected_temperature"),
+    [
+        ({"temperature": 0.2}, False, 0.2),
+        ({"temperature": 0.2}, None, 0.2),
+        ({"temperature": 0.2}, True, None),
+        ({"temperature": 0.2, "reasoning_effort": "high"}, False, None),
+    ],
+)
+def test_sampling_temperature_matches_model_capabilities(
+    data: dict[str, Any],
+    reasoning: bool | None,
+    expected_temperature: float | None,
+) -> None:
+    """Temperature is omitted only when Mistral requires it."""
+    entity = SimpleNamespace(subentry=SimpleNamespace(data=data))
+    sampling = MistralBaseLLMEntity._sampling_options(entity, reasoning=reasoning)
+    if expected_temperature is None:
+        assert "temperature" not in sampling
+    else:
+        assert sampling["temperature"] == expected_temperature
+    if data.get("reasoning_effort"):
+        assert sampling["reasoning_effort"] == data["reasoning_effort"]
+
+
+@pytest.mark.parametrize(
     "reported",
     [None, "yes", {"yes": 0, "no": 0}, {"yes": -1, "no": -1}, {"yes": "high"}],
     ids=["missing", "not an object", "all zero", "all negative", "not numbers"],
@@ -417,7 +443,7 @@ async def test_evaluate(
     assert kwargs["safe_prompt"] is False
     assert kwargs["max_tokens"] == 3000
     assert kwargs["top_p"] == 1.0
-    assert kwargs["temperature"] == 0.7
+    assert "temperature" not in kwargs
     assert "reasoning_effort" not in kwargs
     # The SDK validates every request like this before sending it
     models.ChatCompletionRequest(**kwargs)
