@@ -33,8 +33,6 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.typing import ConfigType
-from mistralai.client import Mistral
-from mistralai.client.models import TextChunk
 
 from . import models
 from .const import (
@@ -59,6 +57,14 @@ from .const import (
     RECOMMENDED_TOP_P,
     RECOMMENDED_TTS_OPTIONS,
 )
+from .otel import ensure_sdk_importable
+
+# The Mistral SDK imports OpenTelemetry unconditionally, so this has to run first
+ensure_sdk_importable()
+
+from mistralai.client import Mistral
+from mistralai.client.models import TextChunk
+
 from .errors import MISTRAL_CONNECTION_ERRORS, MistralAPIError
 
 SERVICE_GENERATE_CONTENT = "generate_content"

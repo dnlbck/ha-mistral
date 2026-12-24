@@ -14,7 +14,7 @@ from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import intent, llm
 from mistralai.client import models
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.mistral_conversation.const import DOMAIN
 from custom_components.mistral_conversation.entity import (

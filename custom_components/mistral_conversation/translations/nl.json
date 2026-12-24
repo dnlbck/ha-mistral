@@ -190,6 +190,9 @@
     },
     "model_does_not_support_vision": {
       "message": "{model} ondersteunt geen afbeeldingen. Configureer deze agent opnieuw en kies een model gemarkeerd met 👁️, of verwijder de afbeeldingsbijlage."
+    },
+    "evaluation_invalid_response": {
+      "message": "Mistral heeft geen bruikbare kansen voor de vragen teruggegeven. Probeer het opnieuw of kies een ander model voor deze agent."
     }
   }
 }

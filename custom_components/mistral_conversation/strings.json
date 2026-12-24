@@ -190,6 +190,9 @@
     },
     "model_does_not_support_vision": {
       "message": "{model} does not support images. Reconfigure this agent and pick a model marked with 👁️, or remove the image attachment."
+    },
+    "evaluation_invalid_response": {
+      "message": "Mistral did not return usable probabilities for the questions. Try again or pick another model for this agent."
     }
   }
 }

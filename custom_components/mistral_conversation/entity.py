@@ -513,6 +513,21 @@ class MistralBaseLLMEntity(Entity):
             entry_type=dr.DeviceEntryType.SERVICE,
         )
 
+    def _sampling_options(self) -> dict[str, Any]:
+        """Return the sampling parameters configured for this agent."""
+        options = self.subentry.data
+        sampling: dict[str, Any] = {
+            "max_tokens": options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
+            "top_p": options.get(CONF_TOP_P, RECOMMENDED_TOP_P),
+            "temperature": options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
+        }
+        reasoning_effort = options.get(
+            CONF_REASONING_EFFORT, RECOMMENDED_REASONING_EFFORT
+        )
+        if reasoning_effort != "none":
+            sampling["reasoning_effort"] = reasoning_effort
+        return sampling
+
     async def _async_handle_chat_log(
         self,
         chat_log: conversation.ChatLog,
@@ -565,16 +580,7 @@ class MistralBaseLLMEntity(Entity):
                     *files,
                 ]
 
-        sampling: dict[str, Any] = {
-            "max_tokens": options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
-            "top_p": options.get(CONF_TOP_P, RECOMMENDED_TOP_P),
-            "temperature": options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
-        }
-        reasoning_effort = options.get(
-            CONF_REASONING_EFFORT, RECOMMENDED_REASONING_EFFORT
-        )
-        if reasoning_effort != "none":
-            sampling["reasoning_effort"] = reasoning_effort
+        sampling = self._sampling_options()
 
         tools: list[dict[str, Any]] = []
         if chat_log.llm_api:

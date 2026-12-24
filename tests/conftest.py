@@ -15,14 +15,9 @@ from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 from mistralai.client import models
 from mistralai.client.errors import SDKError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.mistral_conversation.const import DOMAIN
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """Let Home Assistant load the integration under test."""
 
 
 def model_card(
@@ -48,10 +43,29 @@ def model_card(
     )
 
 
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Keep the test configuration in a temporary directory.
+
+    The harness would otherwise use tests/testing_config, which does not exist
+    here, and the TTS cache cannot be created in it.
+    """
+    return hass_tmp_config_dir
+
+
 def api_error(status_code: int, message: str = "API error") -> SDKError:
     """Build the error the SDK raises for an HTTP error response."""
     request = httpx.Request("POST", "https://api.mistral.ai/v1/chat/completions")
     return SDKError(message, httpx.Response(status_code, request=request))
+
+
+def subentry_id(entry: MockConfigEntry, subentry_type: str) -> str:
+    """Return the id of the entry's subentry of the given type."""
+    return next(
+        subentry.subentry_id
+        for subentry in entry.subentries.values()
+        if subentry.subentry_type == subentry_type
+    )
 
 
 def delta_event(
@@ -90,6 +104,26 @@ async def event_stream(*events: Any) -> AsyncGenerator[Any]:
 def text_stream(text: str) -> AsyncGenerator[models.CompletionEvent]:
     """Mimic a streamed plain text answer."""
     return event_stream(delta_event(text, finish_reason="stop", usage=(10, 5)))
+
+
+def completion_response(text: str) -> models.ChatCompletionResponse:
+    """Mimic a non-streamed chat completion answer."""
+    return models.ChatCompletionResponse.model_validate(
+        {
+            "id": "cmpl-1",
+            "object": "chat.completion",
+            "model": "mistral-large-4",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            "created": 1700000000,
+        }
+    )
 
 
 def conversation_event(event_type: str, **data: Any) -> models.ConversationEvents:
@@ -133,6 +167,7 @@ def mock_client() -> Generator[MagicMock]:
                 ),
                 model_card("zai-glm-5-3", chat=True),
                 model_card("voxtral-mini-latest", stt=True),
+                model_card("voxtral-mini-2602", stt=True),
                 model_card("voxtral-mini-tts-2603", tts=True),
             ]
         )
@@ -195,6 +230,8 @@ def mock_config_entry(
                 "unique_id": None,
             },
             {
+                # No model: STT services set up by earlier versions run on the
+                # recommended one
                 "data": {},
                 "subentry_type": "stt",
                 "title": "Mistral STT",

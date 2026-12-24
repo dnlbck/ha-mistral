@@ -11,19 +11,11 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_LLM_HASS_API
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.mistral_conversation.const import DOMAIN
 
-from .conftest import api_error
-
-
-def _subentry_id(entry: MockConfigEntry, subentry_type: str) -> str:
-    return next(
-        subentry.subentry_id
-        for subentry in entry.subentries.values()
-        if subentry.subentry_type == subentry_type
-    )
+from .conftest import api_error, subentry_id
 
 
 def _schema_keys(result: dict[str, Any]) -> list[str]:
@@ -44,7 +36,11 @@ def _preselected_model(result: dict[str, Any]) -> str:
     """Return the model a form shows before the user touches it."""
     for key in result["data_schema"].schema:
         if str(key) == "chat_model":
-            return key.description["suggested_value"]
+            if key.description is not None:
+                return key.description["suggested_value"]
+            # Without a suggested value, the form shows the schema default,
+            # which voluptuous wraps in a callable
+            return key.default()
     raise AssertionError("The form has no model dropdown")
 
 
@@ -76,6 +72,8 @@ async def test_user_flow_creates_all_services(
     # New installs start on the recommended model
     assert subentries["conversation"]["chat_model"] == "mistral-large-4"
     assert subentries["ai_task_data"]["chat_model"] == "mistral-large-4"
+    assert subentries["stt"]["chat_model"] == "voxtral-mini-latest"
+    assert subentries["tts"]["chat_model"] == "voxtral-mini-tts-2603"
 
 
 @pytest.mark.parametrize(
@@ -164,7 +162,7 @@ async def test_conversation_reconfigure_recommended(
 ) -> None:
     """The model is picked on the first page, from the account's chat models."""
     result = await setup_integration.start_subentry_reconfigure_flow(
-        hass, _subentry_id(setup_integration, "conversation")
+        hass, subentry_id(setup_integration, "conversation")
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
@@ -187,8 +185,8 @@ async def test_conversation_reconfigure_recommended(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    subentry_id = _subentry_id(setup_integration, "conversation")
-    assert dict(setup_integration.subentries[subentry_id].data) == {
+    saved = subentry_id(setup_integration, "conversation")
+    assert dict(setup_integration.subentries[saved].data) == {
         "chat_model": "zai-glm-5-3",
         "prompt": "Speak like a pirate.",
         CONF_LLM_HASS_API: ["assist"],
@@ -201,7 +199,7 @@ async def test_conversation_reconfigure_advanced(
 ) -> None:
     """Advanced settings, web search included, are saved."""
     result = await setup_integration.start_subentry_reconfigure_flow(
-        hass, _subentry_id(setup_integration, "conversation")
+        hass, subentry_id(setup_integration, "conversation")
     )
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
@@ -226,8 +224,8 @@ async def test_conversation_reconfigure_advanced(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    subentry_id = _subentry_id(setup_integration, "conversation")
-    data = dict(setup_integration.subentries[subentry_id].data)
+    saved = subentry_id(setup_integration, "conversation")
+    data = dict(setup_integration.subentries[saved].data)
     assert data["recommended"] is False
     assert data["chat_model"] == "mistral-large-4"
     assert {key: data[key] for key in advanced} == advanced
@@ -240,7 +238,7 @@ async def test_ai_task_has_no_web_search_setting(
 ) -> None:
     """Web search is a conversation feature only."""
     result = await setup_integration.start_subentry_reconfigure_flow(
-        hass, _subentry_id(setup_integration, "ai_task_data")
+        hass, subentry_id(setup_integration, "ai_task_data")
     )
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
@@ -260,7 +258,7 @@ async def test_reconfigure_keeps_the_model_of_older_agents(
 ) -> None:
     """An agent saved before 1.3.0 stored no model; the form shows the one it uses."""
     result = await setup_integration.start_subentry_reconfigure_flow(
-        hass, _subentry_id(setup_integration, "conversation")
+        hass, subentry_id(setup_integration, "conversation")
     )
 
     assert _preselected_model(result) == "mistral-small-latest"
@@ -293,7 +291,7 @@ async def test_new_agents_start_on_the_recommended_model(
         (
             "stt",
             {"name": "Transcriber", "chat_model": "voxtral-mini-latest"},
-            {"voxtral-mini-latest"},
+            {"voxtral-mini-2602", "voxtral-mini-latest"},
         ),
         (
             "tts",
@@ -328,6 +326,41 @@ async def test_add_subentry(
     }
 
 
+@pytest.mark.parametrize(
+    ("subentry_type", "shown_model", "model"),
+    [
+        # A service that stores no model shows the one it runs on
+        ("stt", "voxtral-mini-latest", "voxtral-mini-2602"),
+        # The dropdown also takes a model Mistral does not list
+        ("tts", "voxtral-mini-tts-2603", "voxtral-mini-tts-2604"),
+    ],
+    ids=["stt picks a listed model", "tts enters a model by hand"],
+)
+async def test_speech_reconfigure_saves_the_model(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    subentry_type: str,
+    shown_model: str,
+    model: str,
+) -> None:
+    """The model picked for a speech service is stored on its subentry."""
+    result = await setup_integration.start_subentry_reconfigure_flow(
+        hass, subentry_id(setup_integration, subentry_type)
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert _preselected_model(result) == shown_model
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"chat_model": model}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    saved = subentry_id(setup_integration, subentry_type)
+    assert dict(setup_integration.subentries[saved].data)["chat_model"] == model
+
+
 async def test_model_list_falls_back_when_mistral_is_unreachable(
     hass: HomeAssistant, mock_client: MagicMock, setup_integration: MockConfigEntry
 ) -> None:
@@ -338,7 +371,7 @@ async def test_model_list_falls_back_when_mistral_is_unreachable(
         setup_integration.created_at - setup_integration.created_at,
     ):
         result = await setup_integration.start_subentry_reconfigure_flow(
-            hass, _subentry_id(setup_integration, "stt")
+            hass, subentry_id(setup_integration, "stt")
         )
 
     assert result["type"] is FlowResultType.FORM

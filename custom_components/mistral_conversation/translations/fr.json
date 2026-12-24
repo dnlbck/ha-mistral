@@ -190,6 +190,9 @@
     },
     "model_does_not_support_vision": {
       "message": "{model} ne prend pas en charge les images. Reconfigurez cet agent et choisissez un modèle marqué 👁️, ou supprimez l'image jointe."
+    },
+    "evaluation_invalid_response": {
+      "message": "Mistral n'a pas renvoyé de probabilités exploitables pour les questions. Réessayez ou choisissez un autre modèle pour cet agent."
     }
   }
 }
