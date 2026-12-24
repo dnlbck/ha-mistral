@@ -87,7 +87,7 @@ The model dropdown in each agent's and speech service's settings is fetched live
 |------------|------------------|
 | **Vision (👁️)** | Photos and camera snapshots sent to Assist (e.g. asking what's in an image). Text-only models — including the hosted Z.ai GLM models (`zai-glm-5-3`, `zai-glm-5-2`) — reject images with a clear error. |
 | **Function calling** | Controlling Home Assistant through Assist ("turn off the kitchen lights"). Supported by most chat models, including the GLM models. |
-| **Image generation** | AI Task image generation. Works with any chat-capable model; Mistral's built-in image tool (FLUX) does the drawing. |
+| **Image generation** | AI Task image generation. Uses the AI Task agent's configured model with Mistral's built-in image tool (FLUX). A temporary agent is created for each request and deleted after the image is downloaded. |
 | **Decisions** | AI Task evaluation (`ai_task.evaluate`). Works with any chat-capable model, which estimates the probabilities itself. Attached images need a model marked 👁️. |
 | **Reasoning** | The "Reasoning effort" advanced option: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`. Higher levels think longer and use more tokens. |
 | **Web search** | The "Web search" advanced option of a conversation agent. Its answers then come from Mistral's Conversations API, which can look things up on the web and still control Home Assistant. Nothing is stored on Mistral's side. The "Safe prompt" option does not apply to these requests. |

@@ -7,6 +7,7 @@ from json import JSONDecodeError, dumps
 from math import inf
 from mimetypes import guess_file_type
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from homeassistant.components import ai_task, conversation
 from homeassistant.core import HomeAssistant
@@ -46,6 +47,7 @@ _LOGGER = logging.getLogger(__name__)
 IMAGE_GENERATION_INSTRUCTIONS = (
     "Use the image generation tool to generate the image requested by the user."
 )
+IMAGE_AGENT_NAME = "Home Assistant Mistral image generation"
 
 # Home Assistant 2026.11 added Decisions; older releases must keep loading
 _FEATURE_EVALUATE = getattr(ai_task.AITaskEntityFeature, "EVALUATE", 0)
@@ -288,96 +290,116 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
                 }
             ]
 
-        retries = 0
-        while True:
-            try:
-                response = await client.beta.conversations.start_async(
-                    model=model,
-                    inputs=inputs,
-                    instructions=IMAGE_GENERATION_INSTRUCTIONS,
-                    tools=[{"type": "image_generation"}],
-                    store=False,
-                )
-                break
-            except MistralAPIError as err:
-                if err.status_code == 429 and retries < BACKOFF_MAX_RETRIES:
-                    await async_backoff(retries, "image generation")
-                    retries += 1
-                    continue
-                if err.status_code == 401:
-                    _LOGGER.error("Authentication error with Mistral: %s", err)
-                    self.entry.async_start_reauth(self.hass)
-                    raise HomeAssistantError(
-                        "Authentication error with Mistral"
-                    ) from err
-                _LOGGER.error("Error generating image with Mistral: %s", err)
-                raise HomeAssistantError(
-                    f"Error generating image: {err.message}"
-                ) from err
-            except MISTRAL_CONNECTION_ERRORS as err:
-                _LOGGER.error("Could not reach Mistral: %r", err)
-                raise HomeAssistantError(
-                    f"Could not reach Mistral: {str(err) or type(err).__name__}"
-                ) from err
-
-        response_text = ""
-        image_chunk: ToolFileChunk | None = None
-        for output in response.outputs:
-            if not isinstance(output, MessageOutputEntry):
-                continue
-            if isinstance(output.content, str):
-                response_text += output.content
-                continue
-            for chunk in output.content:
-                if isinstance(chunk, ToolFileChunk):
-                    if image_chunk is None:
-                        image_chunk = chunk
-                    else:
-                        _LOGGER.warning(
-                            "Prompt generated multiple images, using the first one"
-                        )
-                elif isinstance(chunk, TextChunk):
-                    response_text += chunk.text
-
-        if image_chunk is None:
-            raise HomeAssistantError("Response did not include an image")
-
+        agent_id: str | None = None
         try:
-            download = await client.files.download_async(file_id=image_chunk.file_id)
-            image_data = await download.aread()
-        except (MistralAPIError, *MISTRAL_CONNECTION_ERRORS) as err:
-            _LOGGER.error("Error downloading generated image: %r", err)
-            raise HomeAssistantError("Error downloading generated image") from err
+            retries = 0
+            while True:
+                try:
+                    if agent_id is None:
+                        agent = await client.beta.agents.create_async(
+                            model=model,
+                            name=f"{IMAGE_AGENT_NAME} {uuid4().hex}",
+                            instructions=IMAGE_GENERATION_INSTRUCTIONS,
+                            tools=[{"type": "image_generation"}],
+                        )
+                        agent_id = agent.id
+                    response = await client.beta.conversations.start_async(
+                        agent_id=agent_id,
+                        inputs=inputs,
+                        store=False,
+                    )
+                    break
+                except MistralAPIError as err:
+                    if err.status_code == 429 and retries < BACKOFF_MAX_RETRIES:
+                        await async_backoff(retries, "image generation")
+                        retries += 1
+                        continue
+                    if err.status_code == 401:
+                        _LOGGER.error("Authentication error with Mistral: %s", err)
+                        self.entry.async_start_reauth(self.hass)
+                        raise HomeAssistantError(
+                            "Authentication error with Mistral"
+                        ) from err
+                    _LOGGER.error("Error generating image with Mistral: %s", err)
+                    raise HomeAssistantError(
+                        f"Error generating image: {err.message}"
+                    ) from err
+                except MISTRAL_CONNECTION_ERRORS as err:
+                    _LOGGER.error("Could not reach Mistral: %r", err)
+                    raise HomeAssistantError(
+                        f"Could not reach Mistral: {str(err) or type(err).__name__}"
+                    ) from err
 
-        mime_type = None
-        if image_chunk.file_type:
-            mime_type = guess_file_type(f"image.{image_chunk.file_type}")[0]
-        if not mime_type:
-            mime_type = "image/png"
+            response_text = ""
+            image_chunk: ToolFileChunk | None = None
+            for output in response.outputs:
+                if not isinstance(output, MessageOutputEntry):
+                    continue
+                if isinstance(output.content, str):
+                    response_text += output.content
+                    continue
+                for chunk in output.content:
+                    if isinstance(chunk, ToolFileChunk):
+                        if image_chunk is None:
+                            image_chunk = chunk
+                        else:
+                            _LOGGER.warning(
+                                "Prompt generated multiple images, using the first one"
+                            )
+                    elif isinstance(chunk, TextChunk):
+                        response_text += chunk.text
 
-        if response.usage is not None:
-            chat_log.async_trace(
-                {
-                    "stats": {
-                        "input_tokens": response.usage.prompt_tokens,
-                        "output_tokens": response.usage.completion_tokens,
+            if image_chunk is None:
+                raise HomeAssistantError("Response did not include an image")
+
+            try:
+                download = await client.files.download_async(
+                    file_id=image_chunk.file_id
+                )
+                image_data = await download.aread()
+            except (MistralAPIError, *MISTRAL_CONNECTION_ERRORS) as err:
+                _LOGGER.error("Error downloading generated image: %r", err)
+                raise HomeAssistantError("Error downloading generated image") from err
+
+            mime_type = None
+            if image_chunk.file_type:
+                mime_type = guess_file_type(f"image.{image_chunk.file_type}")[0]
+            if not mime_type:
+                mime_type = "image/png"
+
+            if response.usage is not None:
+                chat_log.async_trace(
+                    {
+                        "stats": {
+                            "input_tokens": response.usage.prompt_tokens,
+                            "output_tokens": response.usage.completion_tokens,
+                        }
                     }
-                }
+                )
+
+            chat_log.async_add_assistant_content_without_tools(
+                conversation.AssistantContent(
+                    agent_id=self.entity_id,
+                    content=response_text,
+                )
             )
 
-        chat_log.async_add_assistant_content_without_tools(
-            conversation.AssistantContent(
-                agent_id=self.entity_id,
-                content=response_text,
+            return ai_task.GenImageTaskResult(
+                image_data=image_data,
+                conversation_id=chat_log.conversation_id,
+                mime_type=mime_type,
+                model=model,
             )
-        )
-
-        return ai_task.GenImageTaskResult(
-            image_data=image_data,
-            conversation_id=chat_log.conversation_id,
-            mime_type=mime_type,
-            model=model,
-        )
+        finally:
+            if agent_id is not None:
+                try:
+                    await client.beta.agents.delete_async(agent_id=agent_id)
+                except (MistralAPIError, *MISTRAL_CONNECTION_ERRORS) as err:
+                    _LOGGER.warning(
+                        "Could not delete temporary image generation agent %s: %r",
+                        agent_id,
+                        err,
+                    )
 
     async def _async_evaluate(
         self, task: ai_task.EvaluationTask

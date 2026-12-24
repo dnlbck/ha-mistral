@@ -24,6 +24,8 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.mistral_conversation.ai_task import (
     EVALUATE_INSTRUCTIONS,
+    IMAGE_AGENT_NAME,
+    IMAGE_GENERATION_INSTRUCTIONS,
     _answers_from_response,
     _evaluation_labels,
     _format_evaluation_output,
@@ -194,7 +196,11 @@ async def test_invalid_json_is_an_error(
 async def test_generate_image(
     hass: HomeAssistant, mock_client: MagicMock, setup_integration: MockConfigEntry
 ) -> None:
-    """An image is generated with the image tool and downloaded."""
+    """An image is generated with a temporary agent and downloaded."""
+    mock_client.beta.agents.create_async = AsyncMock(
+        return_value=SimpleNamespace(id="agent-1")
+    )
+    mock_client.beta.agents.delete_async = AsyncMock()
     mock_client.beta.conversations.start_async = AsyncMock(
         return_value=models.ConversationResponse.model_validate(
             {
@@ -206,6 +212,13 @@ async def test_generate_image(
                 },
                 "outputs": [
                     {
+                        "type": "tool.execution",
+                        "name": "image_generation",
+                        "arguments": "{}",
+                        "object": "entry",
+                        "id": "tool-1",
+                    },
+                    {
                         "type": "message.output",
                         "content": [
                             {"type": "text", "text": "Here is your image."},
@@ -216,7 +229,7 @@ async def test_generate_image(
                                 "file_type": "png",
                             },
                         ],
-                    }
+                    },
                 ],
             }
         )
@@ -235,10 +248,63 @@ async def test_generate_image(
     assert result.image_data == b"PNG-DATA"
     assert result.mime_type == "image/png"
     assert result.model == "mistral-large-4"
+    create_kwargs = mock_client.beta.agents.create_async.call_args.kwargs
+    assert create_kwargs["model"] == "mistral-large-4"
+    assert create_kwargs["name"].startswith(IMAGE_AGENT_NAME)
+    assert create_kwargs["instructions"] == IMAGE_GENERATION_INSTRUCTIONS
+    assert create_kwargs["tools"] == [{"type": "image_generation"}]
+    models.CreateAgentRequest(**create_kwargs)
     kwargs = mock_client.beta.conversations.start_async.call_args.kwargs
-    assert kwargs["tools"] == [{"type": "image_generation"}]
-    assert kwargs["inputs"] == "A lighthouse"
+    assert kwargs == {
+        "agent_id": "agent-1",
+        "inputs": "A lighthouse",
+        "store": False,
+    }
+    models.ConversationRequest(**kwargs)
     mock_client.files.download_async.assert_awaited_once_with(file_id="file-1")
+    mock_client.beta.agents.delete_async.assert_awaited_once_with(agent_id="agent-1")
+
+
+async def test_generate_image_cleans_up_agent_without_image(
+    hass: HomeAssistant, mock_client: MagicMock, setup_integration: MockConfigEntry
+) -> None:
+    """A response without an image still deletes its temporary agent."""
+    mock_client.beta.agents.create_async = AsyncMock(
+        return_value=SimpleNamespace(id="agent-1")
+    )
+    mock_client.beta.agents.delete_async = AsyncMock()
+    mock_client.beta.conversations.start_async = AsyncMock(
+        return_value=models.ConversationResponse.model_validate(
+            {
+                "conversation_id": "conv-1",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+                "outputs": [
+                    {
+                        "type": "message.output",
+                        "content": [{"type": "text", "text": "No image was made."}],
+                    }
+                ],
+            }
+        )
+    )
+    mock_client.files.download_async = AsyncMock()
+
+    entity = hass.data[DATA_COMPONENT].get_entity(ENTITY_ID)
+    with (
+        async_get_chat_session(hass, context=Context()) as session,
+        pytest.raises(HomeAssistantError, match="Response did not include an image"),
+    ):
+        await entity.internal_async_generate_image(
+            session,
+            ai_task.GenImageTask(name="Lighthouse", instructions="A lighthouse"),
+        )
+
+    mock_client.files.download_async.assert_not_awaited()
+    mock_client.beta.agents.delete_async.assert_awaited_once_with(agent_id="agent-1")
 
 
 def test_evaluation_labels() -> None:
