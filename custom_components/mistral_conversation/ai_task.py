@@ -339,7 +339,24 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
                     response_text += chunk.text
 
         if image_chunk is None:
-            raise HomeAssistantError("Response did not include an image")
+            output_types = [type(output).__name__ for output in response.outputs]
+            content_types = [
+                type(chunk).__name__
+                for output in response.outputs
+                if isinstance(output, MessageOutputEntry)
+                and not isinstance(output.content, str)
+                for chunk in output.content
+            ]
+            _LOGGER.warning(
+                "Mistral image response did not include an image. "
+                "Text: %s Output types: %r Content types: %r",
+                response_text[:500],
+                output_types,
+                content_types,
+            )
+            detail = response_text.strip()[:500]
+            suffix = f": {detail}" if detail else ""
+            raise HomeAssistantError(f"Response did not include an image{suffix}")
 
         try:
             download = await client.files.download_async(file_id=image_chunk.file_id)
