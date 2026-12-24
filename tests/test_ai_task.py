@@ -255,6 +255,138 @@ async def test_generate_image(
     mock_client.files.download_async.assert_awaited_once_with(file_id="file-1")
 
 
+@pytest.mark.parametrize("as_chunks", [False, True], ids=["string", "text-chunk"])
+async def test_generate_image_from_markdown_url(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: Any,
+    as_chunks: bool,
+) -> None:
+    """A Markdown image URL is downloaded when Mistral returns no file chunk."""
+    url = "https://images.example.test/blue-circle.jpg?sig=a%3D&se=2026"
+    text = f"Here is your image:\n\n![Blue circle]({url})"
+    content: Any = [{"type": "text", "text": text}] if as_chunks else text
+    mock_client.beta.conversations.start_async = AsyncMock(
+        return_value=models.ConversationResponse.model_validate(
+            {
+                "conversation_id": "conv-1",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+                "outputs": [
+                    {"type": "message.output", "content": content},
+                ],
+            }
+        )
+    )
+    mock_client.files.download_async = AsyncMock()
+    aioclient_mock.get(
+        url, content=b"JPEG-DATA", headers={"Content-Type": "image/jpeg"}
+    )
+
+    entity = hass.data[DATA_COMPONENT].get_entity(ENTITY_ID)
+    with async_get_chat_session(hass, context=Context()) as session:
+        result = await entity.internal_async_generate_image(
+            session,
+            ai_task.GenImageTask(name="Lighthouse", instructions="A lighthouse"),
+        )
+
+    assert result.image_data == b"JPEG-DATA"
+    assert result.mime_type == "image/jpeg"
+    assert result.model == RECOMMENDED_IMAGE_MODEL
+    mock_client.files.download_async.assert_not_awaited()
+    assert aioclient_mock.call_count == 1
+
+
+async def test_generate_image_from_image_url_chunk(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: Any,
+) -> None:
+    """A structured image URL chunk is downloaded like a Markdown URL."""
+    url = "https://images.example.test/blue-circle.png"
+    mock_client.beta.conversations.start_async = AsyncMock(
+        return_value=models.ConversationResponse.model_validate(
+            {
+                "conversation_id": "conv-1",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+                "outputs": [
+                    {
+                        "type": "message.output",
+                        "content": [
+                            {"type": "text", "text": "Here is your image."},
+                            {"type": "image_url", "image_url": {"url": url}},
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    mock_client.files.download_async = AsyncMock()
+    aioclient_mock.get(url, content=b"PNG-DATA", headers={"Content-Type": "image/png"})
+
+    entity = hass.data[DATA_COMPONENT].get_entity(ENTITY_ID)
+    with async_get_chat_session(hass, context=Context()) as session:
+        result = await entity.internal_async_generate_image(
+            session,
+            ai_task.GenImageTask(name="Lighthouse", instructions="A lighthouse"),
+        )
+
+    assert result.image_data == b"PNG-DATA"
+    assert result.mime_type == "image/png"
+    mock_client.files.download_async.assert_not_awaited()
+    assert aioclient_mock.call_count == 1
+
+
+async def test_generate_image_rejects_non_image_download(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: Any,
+) -> None:
+    """A URL that does not return an image fails instead of returning its body."""
+    url = "https://images.example.test/not-an-image.txt"
+    mock_client.beta.conversations.start_async = AsyncMock(
+        return_value=models.ConversationResponse.model_validate(
+            {
+                "conversation_id": "conv-1",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+                "outputs": [
+                    {
+                        "type": "message.output",
+                        "content": f"![Not an image]({url})",
+                    }
+                ],
+            }
+        )
+    )
+    aioclient_mock.get(
+        url, content=b"not an image", headers={"Content-Type": "text/plain"}
+    )
+
+    entity = hass.data[DATA_COMPONENT].get_entity(ENTITY_ID)
+    with (
+        async_get_chat_session(hass, context=Context()) as session,
+        pytest.raises(HomeAssistantError, match="non-image response"),
+    ):
+        await entity.internal_async_generate_image(
+            session,
+            ai_task.GenImageTask(name="Lighthouse", instructions="A lighthouse"),
+        )
+
+
 async def test_generate_image_rejects_response_without_image(
     hass: HomeAssistant, mock_client: MagicMock, setup_integration: MockConfigEntry
 ) -> None:

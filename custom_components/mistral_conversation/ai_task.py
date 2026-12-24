@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import logging
+import re
+from html import unescape
 from json import JSONDecodeError, dumps
 from math import inf
 from mimetypes import guess_file_type
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
+import aiohttp
 from homeassistant.components import ai_task, conversation
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
 )
 from homeassistant.util import slugify
 from homeassistant.util.json import json_loads
-from mistralai.client.models import MessageOutputEntry, TextChunk, ToolFileChunk
+from mistralai.client.models import (
+    ImageURLChunk,
+    MessageOutputEntry,
+    TextChunk,
+    ToolFileChunk,
+)
 
 from . import MistralConfigEntry
 from .const import (
@@ -57,6 +67,47 @@ EVALUATE_INSTRUCTIONS = (
     "that the answer is right, a number from 0 to 1. The probabilities of a "
     "question add up to 1."
 )
+
+_MARKDOWN_IMAGE = re.compile(r"(!\[[^\]]*\]\(\s*)(https://[^)\s]+)", re.IGNORECASE)
+_URL = re.compile(r"https?://[^\s)]+", re.IGNORECASE)
+
+
+def _markdown_image_url(text: str) -> str | None:
+    """Return the first HTTPS image URL in a Markdown response."""
+    match = _MARKDOWN_IMAGE.search(text)
+    return unescape(match.group(2)) if match else None
+
+
+def _redact_urls(text: str) -> str:
+    """Remove temporary signed URLs from logs and errors."""
+    return _URL.sub("<redacted-url>", text)
+
+
+async def _async_download_image(hass: HomeAssistant, url: str) -> tuple[bytes, str]:
+    """Download and validate an image URL returned by Mistral."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError as err:
+        raise HomeAssistantError("Mistral returned an invalid image URL") from err
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise HomeAssistantError("Mistral returned an unsupported image URL")
+
+    try:
+        async with async_get_clientsession(hass).get(url, timeout=60) as response:
+            response.raise_for_status()
+            image_data = await response.read()
+            mime_type = response.content_type.lower()
+    except (aiohttp.ClientError, TimeoutError) as err:
+        _LOGGER.error("Error downloading generated image: %r", err)
+        raise HomeAssistantError("Error downloading generated image") from err
+
+    if not image_data:
+        raise HomeAssistantError("Mistral returned an empty image")
+    if not mime_type.startswith("image/"):
+        mime_type = guess_file_type(parsed.path)[0] or ""
+    if not mime_type.startswith("image/"):
+        raise HomeAssistantError("Mistral returned a non-image response")
+    return image_data, mime_type
 
 
 async def async_setup_entry(
@@ -321,6 +372,7 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
 
         response_text = ""
         image_chunk: ToolFileChunk | None = None
+        image_url: str | None = None
         for output in response.outputs:
             if not isinstance(output, MessageOutputEntry):
                 continue
@@ -335,10 +387,23 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
                         _LOGGER.warning(
                             "Prompt generated multiple images, using the first one"
                         )
+                elif isinstance(chunk, ImageURLChunk):
+                    chunk_url = chunk.image_url
+                    if not isinstance(chunk_url, str):
+                        chunk_url = chunk_url.url
+                    if image_url is None:
+                        image_url = chunk_url
+                    else:
+                        _LOGGER.warning(
+                            "Prompt generated multiple images, using the first one"
+                        )
                 elif isinstance(chunk, TextChunk):
                     response_text += chunk.text
 
-        if image_chunk is None:
+        if image_chunk is None and image_url is None:
+            image_url = _markdown_image_url(response_text)
+
+        if image_chunk is None and image_url is None:
             output_types = [type(output).__name__ for output in response.outputs]
             content_types = [
                 type(chunk).__name__
@@ -347,29 +412,35 @@ class MistralTaskEntity(ai_task.AITaskEntity, MistralBaseLLMEntity):
                 and not isinstance(output.content, str)
                 for chunk in output.content
             ]
+            detail = _redact_urls(response_text.strip())[:500]
             _LOGGER.warning(
                 "Mistral image response did not include an image. "
                 "Text: %s Output types: %r Content types: %r",
-                response_text[:500],
+                detail,
                 output_types,
                 content_types,
             )
-            detail = response_text.strip()[:500]
             suffix = f": {detail}" if detail else ""
             raise HomeAssistantError(f"Response did not include an image{suffix}")
 
-        try:
-            download = await client.files.download_async(file_id=image_chunk.file_id)
-            image_data = await download.aread()
-        except (MistralAPIError, *MISTRAL_CONNECTION_ERRORS) as err:
-            _LOGGER.error("Error downloading generated image: %r", err)
-            raise HomeAssistantError("Error downloading generated image") from err
+        if image_chunk is not None:
+            try:
+                download = await client.files.download_async(
+                    file_id=image_chunk.file_id
+                )
+                image_data = await download.aread()
+            except (MistralAPIError, *MISTRAL_CONNECTION_ERRORS) as err:
+                _LOGGER.error("Error downloading generated image: %r", err)
+                raise HomeAssistantError("Error downloading generated image") from err
 
-        mime_type = None
-        if image_chunk.file_type:
-            mime_type = guess_file_type(f"image.{image_chunk.file_type}")[0]
-        if not mime_type:
-            mime_type = "image/png"
+            mime_type = None
+            if image_chunk.file_type:
+                mime_type = guess_file_type(f"image.{image_chunk.file_type}")[0]
+            if not mime_type:
+                mime_type = "image/png"
+        else:
+            assert image_url is not None
+            image_data, mime_type = await _async_download_image(self.hass, image_url)
 
         if response.usage is not None:
             chat_log.async_trace(
