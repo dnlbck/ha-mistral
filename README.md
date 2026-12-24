@@ -44,7 +44,7 @@ A Home Assistant custom integration for [Mistral AI](https://mistral.ai/) — co
 3. Enter your Mistral AI API key
 4. The integration creates four sub-entries by default — you can reconfigure or add more under the integration's options:
    - **Conversation** — Pick the model first (the list comes straight from your Mistral account; `mistral-large-4` is preselected), then set instructions, which Home Assistant APIs the model can call, and optional sampling parameters
-   - **AI Task** — Structured data generation (the structure you ask for is sent to the model as a JSON schema), image generation via Mistral's image generation tool (uses the agent's configured model), and Decisions (see below)
+   - **AI Task** — Structured data generation (the structure you ask for is sent to the model as a JSON schema), image generation via Mistral's image generation tool (using the dedicated `mistral-medium-latest` image model), and Decisions (see below)
    - **STT** — Audio transcription via Voxtral (pick the model here)
    - **TTS** — Speech synthesis via Voxtral TTS (pick the model here; the voice is chosen when the engine speaks, e.g. in an Assist pipeline)
 
@@ -87,7 +87,7 @@ The model dropdown in each agent's and speech service's settings is fetched live
 |------------|------------------|
 | **Vision (👁️)** | Photos and camera snapshots sent to Assist (e.g. asking what's in an image). Text-only models — including the hosted Z.ai GLM models (`zai-glm-5-3`, `zai-glm-5-2`) — reject images with a clear error. |
 | **Function calling** | Controlling Home Assistant through Assist ("turn off the kitchen lights"). Supported by most chat models, including the GLM models. |
-| **Image generation** | AI Task image generation. Uses the AI Task agent's configured model with Mistral's built-in image tool (FLUX). A temporary agent is created for each request and deleted after the image is downloaded. |
+| **Image generation** | AI Task image generation. Uses the dedicated `mistral-medium-latest` image model with Mistral's built-in image tool (FLUX), independent of the AI Task chat model. |
 | **Decisions** | AI Task evaluation (`ai_task.evaluate`). Works with any chat-capable model, which estimates the probabilities itself. Attached images need a model marked 👁️. |
 | **Reasoning** | The "Reasoning effort" advanced option: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`. Higher levels think longer and use more tokens. |
 | **Web search** | The "Web search" advanced option of a conversation agent. Its answers then come from Mistral's Conversations API, which can look things up on the web and still control Home Assistant. Nothing is stored on Mistral's side. The "Safe prompt" option does not apply to these requests. |
